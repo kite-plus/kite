@@ -32,6 +32,15 @@ cameras keep inside a JPEG. How to turn it, what took it and when stay, its
 pixels are not touched, and the studio reports when it has taken a place out.
 A file added with git is published as it is.
 
+A video is written as a link alone on its line, `[clip.mp4](clip.mp4)`, not as
+a player: the studio stores Markdown, and the player is made later, by the
+`video` plugin at build time or by the theme's `video` shortcode. A video file
+dropped or pasted in is uploaded first, so the link names the file beside the
+post; an address pasted as text is put on a line of its own, since a link
+inside a sentence stays a link. The line is what carries the video, not the
+address: copying the link of a file from the Files chip into the middle of a
+sentence gives prose.
+
 Tags and categories are counted the way the site lists them, so Go, go and
 GO are one tag, called the way most posts write it, and its card says how
 else it is written. Renaming a tag writes the new name on every post that
