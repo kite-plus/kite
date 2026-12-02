@@ -205,3 +205,67 @@ test("a link to a file whose name holds spaces survives an edit beside it", asyn
   await expect(page.getByText(savedAt)).toBeVisible();
   expect(await site.read(post.file)).toContain("A day by the sea, [tides](<tide table.pdf>) and all. Bring a coat.");
 });
+
+/** pasteText puts text on the clipboard into the editor, as a real paste does. */
+async function pasteText(page: Page, text: string) {
+  await page.evaluate((value) => {
+    const editor = document.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("no editor to paste into");
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+/** pasteFile puts a file on the clipboard into the editor, as copying a file does. */
+async function pasteFile(page: Page, name: string, type: string) {
+  await page.evaluate(
+    ({ name, type }) => {
+      const editor = document.querySelector<HTMLElement>('[contenteditable="true"]');
+      if (!editor) throw new Error("no editor to paste into");
+      // The first bytes of an mp4 box, which is all a store needs to keep.
+      const bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50]);
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], name, { type }));
+      editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    },
+    { name, type },
+  );
+}
+
+test("a video address pasted into a sentence is put on a line of its own", async ({ page, site }) => {
+  const post = site.posts.coast;
+  await page.goto(`/admin/content/post/${post.id}`);
+  await bodyOf(page).getByText("A day by the sea.").click();
+  await page.keyboard.press("End");
+  await pasteText(page, "clip.mp4");
+
+  // The build turns a link into a player only where it stands alone, so the
+  // paste becomes a paragraph of its own rather than the tail of this one.
+  const alone = bodyOf(page).locator("p").filter({ has: page.getByRole("link", { name: "clip.mp4" }) });
+  await expect(alone).toHaveCount(1);
+  await expect(alone).toHaveText("clip.mp4");
+
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText(savedAt)).toBeVisible();
+  expect(await site.read(post.file)).toContain("A day by the sea.\n\n[clip.mp4](clip.mp4)");
+});
+
+test("a video file pasted into the body is stored beside it and linked to", async ({ page, site }) => {
+  const post = site.posts.coast;
+  await page.goto(`/admin/content/post/${post.id}`);
+  await bodyOf(page).getByText("A day by the sea.").click();
+  await page.keyboard.press("End");
+  await pasteFile(page, "harbour.mp4", "video/mp4");
+
+  const alone = bodyOf(page).locator("p").filter({ has: page.getByRole("link", { name: "harbour.mp4" }) });
+  await expect(alone).toHaveCount(1);
+  await expect(alone.getByRole("link")).toHaveAttribute("href", "harbour.mp4");
+
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText(savedAt)).toBeVisible();
+  expect(await site.read(post.file)).toContain("[harbour.mp4](harbour.mp4)");
+
+  const stored = await readFile(path.join(site.root, path.dirname(post.file), "harbour.mp4"));
+  expect(stored.length).toBeGreaterThan(0);
+});

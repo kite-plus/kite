@@ -1,6 +1,6 @@
 # Kite 路线图与实现现状
 
-> 状态：持续更新 · 最近核对：2026-10-10
+> 状态：持续更新 · 最近核对：2026-11-15
 > 里程碑的原始定义见 [architecture.md §28 Roadmap](architecture.md#28-roadmap)，验收标准见 [§29](architecture.md#29-每阶段验收标准)。
 > 本文记录的是**对照代码和测试逐项核实后**的进度，不是对计划的复述；有疑问的项都实际运行确认过。
 
@@ -86,6 +86,8 @@
 | 12 | Hugo 里日期在未来的文章会立即公开 | **已解决。** 日期在未来的 `published` 和 `scheduled` 一样，等到发布时间才公开，和 Hugo、Jekyll 的默认做法一致；没有日期的 `published` 仍然立即公开。Kite 把没有 `status` 的文件读成 `published`、把 Hugo 的 `date` 读成发布时间，所以从 Hugo 迁过来的站点，排在未来的文章会按时上线：serve 到点后的第一个请求重新规划页面，静态站点由构建报告的 `next_due` 和 `scheduled.yml` 在到点后一小时内补上。规则在 `Content.IsPublic` 和 SQL 过滤里各有一份，`TestPublicAtAgreesWithIsPublic` 保证两者一致。测试：`TestAPublishedPostDatedLaterWaitsForItsDate`、`TestAScheduledPostIsServedOnceItsTimeComes/published` | P2 |
 | 13 | serve 没有 RSS 和 sitemap | **已解决。** 核对第 12 项时发现：`kite serve` 对 `/rss.xml` 和 `/sitemap.xml` 都返回 404，而每个页面都链接着 RSS。两者由 build 结束时的 completion hook 生成，serve 从来不调用这些 hook；build 和 serve 的比对只看 `.html`，所以一直没被发现。现在 serve 在第一次有请求用到时，用和 build 相同的代码算出每页交给 hook 的信息（不画模板，2000 篇的站点约 120ms，完整构建约 1 秒），跑同一组 hook，结果留在内存里，直到下一次重新规划：文件改动和定时文章到点都会让它重算。同名时 hook 的产物优先于静态文件，和 build 后写覆盖先写一致。测试：`TestServedFilesAreByteIdenticalToBuiltOnes`（改为比较 build 写出的每个文件）、`TestTheFeedFollowsTheSite`、`TestExtrasAreWhatABuildWrites`；`kite theme verify` 也改为比较全部文件 | P2 |
 | 14 | 部署在带子路径的地址上时站内链接失效 | **已解决。** 搭 `website` 时发现：站内链接都从域名根开始，`baseURL` 里的路径被忽略，GitHub Pages 的项目站点（没有自定义域名时在 `user.github.io/repo/` 下）部署出来导航、文章链接、RSS 和图片全部 404。现在 `url.Resolver` 生成的每个链接（文章、首页、列表、分类、term、分页）都以 `baseURL` 的路径开头，`.Permalink`、sitemap 和 RSS 里的绝对地址随之正确；输出文件的位置不变，由托管平台把这段路径映射到发布目录。`kite serve` 在同一路径下预览：访问 `/` 跳到首页，路径以外的地址按 404 处理，漏掉路径的链接在本地就会失效，而不是部署后才发现。主题新增 `url.For`（首页、列表、分类、term）和 `url.Rel`、`url.Abs`（站内任意路径，如 `rss.xml`），默认主题里写死的 `/`、`/posts/`、`/rss.xml` 和拼出来的分类链接都改用它们，导航里作者填的路径也经过 `url.Rel`；顺带修了列表页的 `.Page.RelPermalink`（原来是 `//posts/`）。`kite theme verify` 的夹具站点改为发布在 `/blog/` 下，并报告从域名根开始写的链接。正文里作者自己写的根路径链接（如 `[x](/posts/y/)`）仍原样发布，和 Hugo 一样。测试：`TestABasePathPrefixesEveryLink`、`TestOutputPathIsTheInverseOfTheURL`、`TestASiteUnderAPathLinksWithinIt`、`TestServedFilesAreByteIdenticalToBuiltOnes/path`、`TestASiteUnderAPathIsServedUnderIt`、`TestAThemeThatLinksToTheRootOfTheHostIsCaught` | P1 |
+| 15 | 默认主题没有视频的短代码模板 | **已解决。** 默认主题加了 `layouts/_shortcodes/video.html`：`src` 必填，`poster`、`caption`、`width`、`loop`、`muted`、`captions`、`lang` 可选，类型跟随后缀，宽度是提示、窄屏由主题的 `max-width` 覆盖；样式加在 `layouts/_partials/style.html`。调用照旧 `{{< video src="clip.mp4" >}}` | P2 |
+| 16 | 后台没有「存储空间」 | **已解决。** `GET /storage` 由站点统计 `content/` 下的字节和文件数（`internal/serve/storage.go`），仪表盘顶栏显示；请求取消时遍历立即停下。测试：`TestStorageSaysHowMuchTheProjectHolds`、`TestDiskUsageAddsEveryFileUnderIt`、`TestDiskUsageStopsWhenTheRequestDoes` | P2 |
 
 ## 5. 分阶段计划
 
@@ -96,7 +98,7 @@
 | **1. v1.0 收尾** | v1.0 | §4 的 P0 和 P1 项；另外可以顺手做两个低成本占位：「存储空间」（统计内容目录大小）、版本号旁的「最新」（查询 GitHub Releases）；最后打 `v1.0.0` 标签 | — |
 | **2. M5 主题契约** | 已完成（2026-10-01） | 见 §2。剩下的只有风标 1.0 的发布和 `starters` 仓库，都要用户确认 | — |
 | **3. M6 可重现构建**（实施中：版本锁、`kitew` 和 Cloudflare Pages 文档随 v0.1.7 发布，增量构建还没做） | v1.2 | `kite.lock`、`kitew`、Cloudflare Pages 部署模板；启用增量构建里的跳过判断 | 依赖记录和缓存键已经有了 |
-| **4. 媒体库**（新增） | v1.5 | 在现有索引上汇总所有 page bundle 里的文件：媒体列表、跨文章复用、找出没人引用的文件、上传入口 | 单篇的附件上传、替换、删除和引用检查已经有了（后台的「附件」，admin-backlog B01） |
+| **4. 媒体库**（新增） | v1.5 | 在现有索引上汇总所有 page bundle 里的文件：媒体列表、跨文章复用、找出没人引用的文件、上传入口；视频作为媒体的一种一起进来：按类型放宽上传上限、流式落盘，编辑器可直接插入 | 单篇的附件上传、替换、删除和引用检查已经有了（后台的「附件」，admin-backlog B01） |
 | **应用中心**（新增，实施中：A1–A4 和 A5 的签名已发布） | — | 后台在线浏览、安装、更新和移除主题与插件，命令行按名字安装；第一版就开放第三方上架。方案和分阶段见 [app-center.md](app-center.md)，跟踪在 [kite-plus/kite#16](https://github.com/kite-plus/kite/issues/16)。索引已经在 [kite-plus/apps](https://github.com/kite-plus/apps) 上线，收录了 6 个官方包；命令行可以按名字安装和更新（`kite theme add vane`、`kite apps update`），后台「系统 → 应用中心」能浏览、安装和更新，`kite.lock` 记下来源。原计划的主题市场和插件注册表在 V4（[architecture.md §32](architecture.md#32-现在不要设计的东西)），用户要求提前规划 | `kite theme add` / `kite plugin add` 和后台的 zip 安装共用同一条安装路径（`PutTheme` / `PutPlugin`），检查和发布都已经有了 |
 | **5. M7 动态模式** | v2.0 | SQLite 作为真相源，写入同一套读模型；`kite migrate` 在文件和数据库之间互转；文章加密和私密文章（只在服务端部署提供）；数据库备份和 `kite export`；Kite 自己存储的评论 | 读模型、单账号认证、Docker 都已经有了 |
 | **6. M8 插件** | v3.0 | 基于 wazero 的 WebAssembly 插件、Host ABI、能力和权限声明、`kite plugin`、插件 SDK | HookBus 已经被内置功能使用 |
@@ -110,13 +112,13 @@
 | 占位功能 | 做法 | 阶段 |
 |---|---|---|
 | 菜单 | 在 `kite.yaml` 里定义菜单，并写进主题契约 | 已完成（后台「设置 → 菜单」） |
-| 附件、上传附件 | 全站媒体库 | v1.5 |
+| 附件、上传附件、视频 | 全站媒体库；视频随它一起进来，按类型放宽上传上限，编辑器可直接插入。**编辑器侧已完成**：拖入或粘贴视频文件先上传，再按 `[clip.mp4](clip.mp4)` 独占一段插入；粘贴视频地址同样独占一段。播放不归后台：`plugin-video` 在构建时把独占段落的链接换成 `<video>`，主题有 `video` 短代码时也可以用它。**仍属 v1.5**：放宽上传上限（视频 512 MiB）与流式落盘，现在仍是 32 MiB 整文件读进内存 | v1.5 |
 | 评论、待审核评论、最近评论 | 官方评论插件 `plugin-comments` 增加 Kite Plus 评论选项，所有主题、静态和动态模式都能用（§7 第 2 项）；后台的待审核、最近评论和审核操作调用评论服务的站点 API | 插件：随评论服务 C2；后台：评论服务 C4 |
 | 用户 | 不做多用户：博客只有一个站长，后台只有一个账号（2026-09-26 定），在「设置 → 账户」里管理 | 不做 |
 | 可见性、备份、上次备份 | 文章加密、私密文章和数据库备份都要服务端部署，纯静态部署不提供 | M7 |
 | 插件、插件可更新 | 插件第一版已完成（后台「系统 → 插件」）；更新提示随应用中心 | 插件：已完成；更新：应用中心（#16） |
-| 存储空间 | 统计内容目录和上传文件的大小 | 阶段 1 可做 |
-| 版本号旁的「最新」 | 查询 GitHub Releases | 阶段 1 可做 |
+| 存储空间 | 已完成：`GET /storage` 统计 `content/` 的字节数与文件数，仪表盘顶栏显示 | 已完成 |
+| 版本号旁的「最新」 | 已完成：页脚显示版本号，`/site` 报告有更新的发布时在旁边给出可点的「最新」，链接到该发布的说明 | 已完成 |
 | 总访问量、访问量列、RSS 订阅数 | 纯静态站点自己无法统计。要么接第三方统计服务（如 Umami、Plausible），要么等动态模式按请求统计；RSS 订阅数基本拿不到 | 待定 |
 | 文章列表里的「置顶」 | 列表接口返回 `pinned` | 已完成（§4 第 9 项） |
 
@@ -126,6 +128,7 @@
 2. **评论**：已定。Kite Plus 评论作为官方评论插件 `plugin-comments` 的第四个服务选项（另外三个是 Giscus、Waline、Twikoo），插件设置里选它、填站点 ID 就启用，不写进主题（2026-10-10 由默认主题内置改为插件选项）；讨论页用文章的 ULID 标识，改链接不丢评论。它和其他博客用同一套嵌入代码，没有私有通道。评论服务上线（C2）后接入，设计见 [comments sites.md §5.1](https://github.com/kite-plus/comments/blob/main/docs/design/sites.md#51-kite-评论插件)。M7 里「Kite 自己存储的评论」是否还需要，排 M7 时再定。
 3. **访问统计**：接哪一家第三方服务，还是先不做？
 4. **v1.0 标签的时机**：用户决定先发 0.1.x（2026-09-27 起 v0.1.0 至 v0.1.3），1.0 的时机另定。技术上没有阻碍：M4 的端到端验收已经通过（§3），第 14 项也已修复，主题契约已冻结。
+5. **静态资源压缩**：后台的 JS 和 CSS 现在原样发出，`internal/serve` 没有按 `Accept-Encoding` 压缩。最大的一块 564 kB（gzip 后 182 kB），CSS 127 kB（21 kB），传输量差三倍多。是在 Kite 里压缩，还是交给前置代理？它和远程访问（TLS、API Token）是同一批需求，一起做最省事，所以在那个设计里定。[EV] 2026-11-15 在 `make web` 的构建输出上量的。
 
 ## 8. 维护本文
 

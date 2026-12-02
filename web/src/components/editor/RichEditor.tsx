@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Selection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 
 import { extensions, type Env } from "@/components/editor/extensions";
@@ -42,6 +43,55 @@ interface Props {
 
 /** alt is a file's name without its extension, which is the best guess there is. */
 const altOf = (file: File) => file.name.replace(/\.[^.]+$/, "");
+
+/** isVideo says the file is one the video plugin plays, by type or by name. */
+const isVideo = (file: File) =>
+  file.type.startsWith("video/") || /\.(?:mp4|webm|ogg)$/i.test(file.name);
+
+/** A site the video plugin plays with a player of its own. */
+const playerSite = /^(?:[a-z0-9-]+\.)*(?:bilibili\.com|b23\.tv|youtube\.com|youtube-nocookie\.com)$/;
+
+/**
+ * The address a paste is, when the whole paste is a video's: a file of the
+ * site's own, or a page the plugin plays. A wordy paste, or an address of
+ * another kind, is left to the editor.
+ */
+const pastedVideo = (text: string) => {
+  const pasted = text.trim().replace(/^\[[^\]]*\]\((\S+)\)$/, "$1");
+  if (!pasted || /\s/.test(pasted)) return "";
+  if (/\.(?:mp4|webm|ogg)(?:[?#]\S*)?$/i.test(pasted)) return pasted;
+  try {
+    return playerSite.test(new URL(pasted).hostname) ? pasted : "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * A video stands alone in its paragraph: that is the only place the build
+ * turns the link into a player, and a link inside a sentence stays prose.
+ * Inserted as a block, it splits the paragraph the caret is in, so the link
+ * ends up on a line of its own however it was pasted.
+ */
+const videoParagraph = (href: string, text = href) => ({
+  type: "paragraph",
+  content: [{ type: "text", text, marks: [{ type: "link", attrs: { href } }] }],
+});
+
+/**
+ * caretAt is where the browser's own caret is, in document positions. A paste
+ * event is read against the selection ProseMirror last took from the DOM, and
+ * that one can lag behind the caret the reader is looking at.
+ */
+const caretAt = (view: EditorView) => {
+  const selection = window.getSelection();
+  if (!selection?.anchorNode || !view.dom.contains(selection.anchorNode)) return null;
+  try {
+    return view.posAtDOM(selection.anchorNode, selection.anchorOffset);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * The body as formatted text, over Tiptap and its Simple Editor template.
@@ -108,9 +158,13 @@ export function RichEditor({
         .then((src) => {
           const editor = instance.current;
           if (!editor) return;
-          const image = { type: "image", attrs: { src, alt: altOf(file) } };
-          if (at === undefined) editor.chain().focus().insertContent(image).run();
-          else editor.chain().focus().insertContentAt(at, image).run();
+          // A video is a link on a line of its own, which the build turns
+          // into a player; an image is the picture itself.
+          const node = isVideo(file)
+            ? videoParagraph(src, file.name)
+            : { type: "image", attrs: { src, alt: altOf(file) } };
+          if (at === undefined) editor.chain().focus().insertContent(node).run();
+          else editor.chain().focus().insertContentAt(at, node).run();
         })
         // The page has already said what went wrong.
         .catch(() => undefined);
@@ -144,13 +198,24 @@ export function RichEditor({
         onExitTop();
         return true;
       },
-      handlePaste: (_view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
-          file.type.startsWith("image/"),
+      handlePaste: (view, event) => {
+        const clipboard = event.clipboardData;
+        if (!clipboard) return false;
+        const at = caretAt(view) ?? view.state.selection.from;
+        const files = Array.from(clipboard.files).filter(
+          (file) => file.type.startsWith("image/") || isVideo(file),
         );
-        if (files.length === 0) return false;
+        if (files.length > 0) {
+          event.preventDefault();
+          insert(files, at);
+          return true;
+        }
+        // An address pasted as text goes on a line of its own, where the
+        // build can turn it into a player. Inside a sentence it never would.
+        const address = pastedVideo(clipboard.getData("text/plain"));
+        if (!address) return false;
         event.preventDefault();
-        insert(files);
+        instance.current?.chain().insertContentAt(at, videoParagraph(address)).run();
         return true;
       },
     },

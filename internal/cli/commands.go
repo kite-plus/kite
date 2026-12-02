@@ -1,25 +1,35 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kite-plus/kite/internal/buildinfo"
 	"github.com/kite-plus/kite/internal/content"
+	"github.com/kite-plus/kite/internal/kitew"
+	"github.com/kite-plus/kite/internal/latest"
 	"github.com/kite-plus/kite/internal/project"
 )
 
 func newVersionCmd() *cobra.Command {
-	return &cobra.Command{
+	var check, short bool
+	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			stampVCS()
+			if short {
+				printf(cmd, "%s\n", buildinfo.Version)
+				return nil
+			}
 			info := map[string]any{
 				"version":   buildinfo.Version,
 				"commit":    buildinfo.Commit,
@@ -30,14 +40,89 @@ func newVersionCmd() *cobra.Command {
 				"pluginABI": buildinfo.PluginABIVersion,
 				"buildABI":  buildinfo.BuildABIVersion,
 			}
+			note := ""
+			if check {
+				note = newestNote(cmd.Context(), info)
+			}
 			if jsonOut(cmd) {
 				return writeJSON(cmd.OutOrStdout(), info)
 			}
 			printf(cmd, "kite %s (%s, %s) %s %s\n", buildinfo.Version, buildinfo.Commit,
 				buildinfo.Date, runtime.Version(), info["platform"])
 			printf(cmd, "theme api %s, plugin abi %d\n", buildinfo.ThemeAPIVersion, buildinfo.PluginABIVersion)
+			if check {
+				printf(cmd, "%s\n", note)
+			}
 			return nil
 		},
+	}
+	cmd.Flags().BoolVarP(&check, "check", "c", false,
+		"ask GitHub whether a newer release is out")
+	cmd.Flags().BoolVarP(&short, "short", "s", false,
+		"print the version alone")
+	return cmd
+}
+
+// stampVCS fills the commit and the date from the VCS information the Go
+// toolchain embeds, for a binary linked without the flags make build passes.
+// A release number cannot be recovered that way, so such a build still
+// reports itself as dev.
+func stampVCS() {
+	if buildinfo.Commit != "none" {
+		return
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			if len(s.Value) > 12 {
+				s.Value = s.Value[:12]
+			}
+			buildinfo.Commit = s.Value
+		case "vcs.time":
+			buildinfo.Date = s.Value
+		case "vcs.modified":
+			if s.Value == "true" {
+				buildinfo.Commit += "-dirty"
+			}
+		}
+	}
+}
+
+// newestNote answers whether a newer release is out, keeping what it found in
+// info for --json and returning the line a person reads.
+//
+// The answer is cached for a day, so a check run twice asks GitHub once. A
+// build from source has no release to compare with, so the newest one is named
+// rather than a verdict about it.
+func newestNote(ctx context.Context, info map[string]any) string {
+	if latest.Off() {
+		info["check"] = "off"
+		return "update checks are off (KITE_NO_UPDATE_CHECK)"
+	}
+
+	newest, err := latest.New().Check(ctx)
+	if err != nil {
+		info["check"] = "failed"
+		return "could not ask GitHub for the newest release: " + err.Error()
+	}
+	info["newest"] = newest.Version
+	info["newestURL"] = newest.URL
+
+	running, released := kitew.Release(buildinfo.Version)
+	switch {
+	case !released:
+		info["check"] = "source"
+		return "this is a build from source; the newest release is " + newest.Version + " (" + newest.URL + ")"
+	case latest.Newer(newest.Version, running):
+		info["check"] = "newer"
+		return "a newer release is out: " + newest.Version + " (" + newest.URL + ")"
+	default:
+		info["check"] = "current"
+		return "this is the newest release"
 	}
 }
 
